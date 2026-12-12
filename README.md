@@ -15,7 +15,7 @@ AI Agent skills for [JustLend DAO](https://justlend.org) on the TRON network. Pr
 
 - **Market Data**: Real-time APY (including mining rewards), TVL, and utilization for all JustLend markets
 - **Protocol Dashboard**: Total supply, borrow, TVL, user count across the protocol
-- **Account Analysis**: Health factor monitoring, liquidation risk assessment, balance queries
+- **Account Analysis**: On-chain Comptroller liquidity/shortfall liquidation risk checks, API position data, and balance queries
 - **Token Allowances**: Check TRC20 approval status for JustLend contracts
 - **Energy Direct Purchase Workflow**: Quote, explicitly confirm, submit, track, and recover backend-broadcast energy payments through the full MCP server
 
@@ -126,15 +126,21 @@ npm test               # Offline contract tests; no key or network required
 
 ### 2. Configure
 
-Edit `.env`:
+Edit `.env` in the `justlend-skills` install directory (automatically loaded regardless of your client's working directory; explicit client `env` entries override `.env`):
 
 ```env
 # Required — get from https://www.trongrid.io/
 TRONGRID_API_KEY=your_trongrid_api_key
 
 # Network: mainnet (default) or nile (testnet)
+# On nile, on-chain RPC tools work out of the box; REST API tools require JUSTLEND_API_HOST.
 NETWORK=mainnet
+
+# Optional custom JustLend REST API host (required on nile for REST-backed tools)
+# JUSTLEND_API_HOST=
 ```
+
+> **Nile testnet behavior:** Setting `NETWORK=nile` (either in `justlend-skills/.env` or client `env`) switches `get_account_summary`, `get_trx_balance`, `get_token_balance`, `check_allowance`, and `get_supported_markets` to Nile TronGrid (`https://nile.trongrid.io`) and Nile contracts. Because JustLend does not operate a public Nile REST API host, REST-backed tools (`get_all_markets`, `get_dashboard`, `get_jtoken_details`, `get_account_data_from_api`) fail fast with `errorCode: "invalid_input"` on Nile unless `JUSTLEND_API_HOST` is explicitly configured.
 
 ### 3. Run
 
@@ -206,17 +212,14 @@ Edit `~/Library/Application Support/Claude/claude_desktop_config.json`:
 
 ### Cursor
 
-Add to `.cursor/mcp.json`:
+Add to `.cursor/mcp.json` (do not commit a real API key if `.cursor/mcp.json` is tracked in Git — either store your key in git-ignored `justlend-skills/.env` and omit `env`, or keep the config untracked):
 
 ```json
 {
   "mcpServers": {
     "justlend": {
       "command": "node",
-      "args": ["/ABSOLUTE_PATH_TO/justlend-skills/scripts/mcp_server.mjs"],
-      "env": {
-        "TRONGRID_API_KEY": "your_key"
-      }
+      "args": ["/ABSOLUTE_PATH_TO/justlend-skills/scripts/mcp_server.mjs"]
     }
   }
 }
@@ -224,7 +227,7 @@ Add to `.cursor/mcp.json`:
 
 ### Claude Code
 
-Add to `.claude/settings.local.json`:
+For a **shared project-scoped** server, add to **`.mcp.json`** in your repository root using environment-variable expansion (`${TRONGRID_API_KEY}`) — or omit `env` so the server reads your git-ignored `justlend-skills/.env` (never write a literal API key into shared `.mcp.json`; `.claude/settings.local.json` is for permission/approval settings, not `mcpServers`):
 
 ```json
 {
@@ -233,11 +236,25 @@ Add to `.claude/settings.local.json`:
       "command": "node",
       "args": ["/ABSOLUTE_PATH_TO/justlend-skills/scripts/mcp_server.mjs"],
       "env": {
-        "TRONGRID_API_KEY": "your_key"
+        "TRONGRID_API_KEY": "${TRONGRID_API_KEY}"
       }
     }
   }
 }
+```
+
+Or register it with the Claude Code CLI:
+
+```bash
+# Project scope (writes to shared .mcp.json — single quotes keep ${TRONGRID_API_KEY} unexpanded, never a literal secret)
+claude mcp add --scope project justlend \
+  -e 'TRONGRID_API_KEY=${TRONGRID_API_KEY}' \
+  -- node /ABSOLUTE_PATH_TO/justlend-skills/scripts/mcp_server.mjs
+
+# Or local/private scope (stored in ~/.claude.json, not committed to Git)
+claude mcp add --scope local justlend \
+  -e TRONGRID_API_KEY=your_key \
+  -- node /ABSOLUTE_PATH_TO/justlend-skills/scripts/mcp_server.mjs
 ```
 
 ### Codex
@@ -260,17 +277,17 @@ OpenCode loads the bundled `.opencode/` plugin, which auto-discovers each skill 
 
 ## Available MCP Tools
 
-| Tool | Description |
-|------|-------------|
-| `get_all_markets` | All markets with supply/borrow APY, mining rewards, and TVL |
-| `get_dashboard` | Protocol overview: total supply, borrow, TVL, user count |
-| `get_supported_markets` | List the 8 bundled static balance/allowance shortcuts |
-| `get_jtoken_details` | Detailed jToken info: interest rate model, reserves, mining rewards |
-| `get_account_summary` | Health factor, liquidity, liquidation risk |
-| `get_account_data_from_api` | Comprehensive account data from API (positions, rewards) |
-| `get_trx_balance` | Native TRX balance |
-| `get_token_balance` | TRC20 token balance (USDT, USDD, etc.) |
-| `check_allowance` | Check TRC20 approval status for JustLend contracts |
+| Tool | Description | Business `result` fields |
+|------|-------------|--------------------------|
+| `get_all_markets` | All live JustLend markets with supply/borrow APY, mining/staking APY, and USD TVL (mainnet default; on `NETWORK=nile` requires `JUSTLEND_API_HOST`) | Array of `{ symbol, jToken, supplyAPY, totalSupplyAPY, borrowAPY, tvlUSD }` (+ optional `miningAPY`, `miningRewardPerDay`, `stakingAPY`) |
+| `get_dashboard` | Protocol overview from the JustLend dashboard API (mainnet default; on `NETWORK=nile` requires `JUSTLEND_API_HOST`) | Raw `data` object returned by `/justlend/markets/dashboard` (protocol supply/borrow/TVL/user counters) |
+| `get_supported_markets` | List the 8 bundled static balance/allowance shortcuts for the active `NETWORK` (`mainnet` or `nile`) | Array of `{ symbol, jToken, underlying, decimals, isNative }` |
+| `get_jtoken_details` | Detailed jToken info: interest rate model, reserves, mining rewards (mainnet default; on `NETWORK=nile` requires `JUSTLEND_API_HOST`) | Raw `data` object returned by `/justlend/markets/jtokenDetails` |
+| `get_account_summary` | On-chain Comptroller liquidity and liquidation risk status (fails on non-zero Comptroller `errorCode` or non-success/malformed RPC responses) | `{ address, liquidityUSD, shortfallUSD, isLiquidatable, status }` (`"SAFE"` or `"AT RISK"`; use `get_account_data_from_api` for positions) |
+| `get_account_data_from_api` | Comprehensive account data from the JustLend account API (mainnet default; on `NETWORK=nile` requires `JUSTLEND_API_HOST`) | Raw `data` object returned by `/justlend/account` (positions, balances, rewards) |
+| `get_trx_balance` | Native TRX balance | `{ address, balance }` (e.g. `"123.456789 TRX"`) |
+| `get_token_balance` | Bundled TRC20 shortcut or native `TRX` balance (unknown symbols fail with `invalid_input`) | `{ address, token, balance }` (or `{ address, balance }` for `TRX`) |
+| `check_allowance` | Check TRC20 approval status for a bundled JustLend jToken shortcut | `{ asset, spender, allowance, needsApproval }` (native `TRX` returns `{ asset, allowance: "Infinity", needsApproval: false, note }`) |
 
 Each read tool declares both `inputSchema` and `outputSchema`. Successful calls retain the legacy raw JSON text and add this MCP `structuredContent` envelope:
 
@@ -306,9 +323,9 @@ Real closed loops — user utterance → skill/tool routing → output → next 
 
 **User:** *"Is it worth borrowing USDT on JustLend right now, and can my account take it?"*
 1. Agent loads **`justlend-dao`** — this is a read question, no write skill needed.
-2. `get_all_markets` → USDT borrow APY and mining offset.
-3. `get_account_summary` → current health factor and borrow limit.
-4. **Output:** "USDT borrow APY is X% (Y% after mining). Your health factor is 2.1; borrowing $500 drops it to ~1.6 — still safe. To actually borrow you'll need the full server plus a wallet."
+2. `get_all_markets` → USDT `borrowAPY` and `tvlUSD` / mining rewards.
+3. `get_account_summary` → on-chain `liquidityUSD`, `shortfallUSD`, `isLiquidatable`, and `status` (`SAFE` / `AT RISK`), plus `get_account_data_from_api` when detailed positions are needed.
+4. **Output:** "USDT borrow APY is X%. Your account currently has $Y in excess liquidity (`shortfallUSD: 0.00`, `status: SAFE`). To actually borrow you'll need the full server plus a wallet."
 
 No funds move — the agent stops at advice because this project is read-only.
 
@@ -324,7 +341,7 @@ No funds move — the agent stops at advice because this project is read-only.
 1. `check_allowance` (read) — is USDT approved for the jUSDT market?
 2. If not: `approve_underlying` — the agent shows amount + spender and **waits for user confirmation** before signing. For USDT/USDC/USDJ the tool defensively resets the allowance to 0 first (parity with the official front-end), so the user may see two transactions; the tool sequences them automatically.
 3. `supply` — **HITL confirm** (amount, market, direction), simulate first, then sign.
-4. `get_account_summary` (read) — verify the new supply balance and health factor.
+4. `get_account_summary` / `get_account_data_from_api` (read) — verify the updated liquidity status and supply balance.
 
 > **No auto-retry.** If step 3 errors, the agent re-queries state before doing anything else — a supply may already have landed.
 
