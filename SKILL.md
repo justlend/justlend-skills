@@ -39,6 +39,12 @@ This skill enables AI agents to interact with the [JustLend DAO](https://justlen
 ### Liquidity & Liquidation Risk Check
 Always call `get_account_summary` before advising a user about their position. Judge liquidation risk strictly by `isLiquidatable === true` or `status === "AT RISK"` (computed from the raw on-chain `shortfall > 0n`), **not** by comparing the formatted `shortfallUSD` string against `0` — a small non-zero shortfall below `$0.005` rounds to `"0.00"` while the account is already `isLiquidatable: true` (`status: "AT RISK"`). If the Comptroller returns a non-zero error code or malformed RPC payload, the tool returns an error instead of `SAFE`.
 
+### Address Validation, Contract Holders & Unactivated Accounts
+Keep TRON address validation, holder type, and account activation separate:
+- Validate TRON addresses client-side with a full Base58Check checksum check (for example `TronWeb.isAddress()`); the regex `^T[1-9A-HJ-NP-Za-km-z]{33}$` checks shape only, not checksum. An empty API position list only means no matching JustLend record — never infer address validity, account activation, or zero TRC20 balance from it.
+- **Contract addresses can also hold TRC20 tokens** — pass valid smart-contract addresses directly to `get_token_balance` / on-chain `balanceOf(address)` (*合约地址也可以持有代币，请按该地址查询 `balanceOf`*); never refuse a valid contract address.
+- **Unactivated valid accounts** may return `{}` on account-metadata lookups while TRC20 `balanceOf(address)` returns `0`; report activation status and token balance separately. Remember `invalid_input` is a generic parameter error (e.g. `Unknown asset: STUB`), so always inspect the specific error message rather than blaming the address.
+
 ## Typical Workflows
 
 ### Check Market Rates
